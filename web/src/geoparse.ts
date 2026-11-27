@@ -23,9 +23,10 @@ export interface Geoparse {
 /** data: URL of the data files (flat layout or country layout); default `${base}/data`.
  * opts.models: URL of the model files; default `${base}/models`. opts.dataVersion: see openDb. opts.preload: load the
  * default country (config data.country) at start-up; the page does not (it loads countries on demand).
- * opts.logQueries: keep the SQL statements and their first rows in `queries` (the page shows them). */
+ * opts.logQueries: keep the SQL statements and their first rows in `queries` (the page shows them).
+ * opts.countryCodes: each result feature also has the ISO 3166-1 alpha-2 codes of its countries. */
 export async function load(base = "", onProgress: (msg: string) => void = () => {}, data = `${base}/data`,
-                           opts: { models?: string; dataVersion?: string; preload?: boolean; logQueries?: boolean } = {}): Promise<Geoparse> {
+                           opts: { models?: string; dataVersion?: string; preload?: boolean; logQueries?: boolean; countryCodes?: boolean } = {}): Promise<Geoparse> {
   setModelBase(opts.models ?? `${base}/models`);
   onProgress("bundle");
   const bundle = await loadBundle(`${base}/bundle.json`);
@@ -40,7 +41,7 @@ export async function load(base = "", onProgress: (msg: string) => void = () => 
   const queries: QueryRecord[] = [];
   const ldb = opts.logQueries ? logged(db, queries) : db;
   const parser = new Parser(bundle, t5, new Gazetteer(ldb, bundle), new Decider(bundle, xenc), photon);
-  const executor = new Executor(ldb, bundle, photon);
+  const executor = new Executor(ldb, bundle, photon, { countryCodes: opts.countryCodes });
   return {
     bundle, parser, executor, queries,
     parse: (q, view = null) => parser.parse(q, view),
