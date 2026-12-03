@@ -11,14 +11,15 @@ const M_PER_DEG = 111320;
 const COLS = "id, name, subtype, source, geometry, gs";
 let RUN = 0;
 
-export interface Feature { id: string | null; name: string | null; subtype: string | null; source: string | null; geometry: any }
+/** countries: the ISO 3166-1 alpha-2 codes of the countries of the feature geometry, with the option countryCodes only. */
+export interface Feature { id: string | null; name: string | null; subtype: string | null; source: string | null; geometry: any; countries?: string[] }
 export interface Result { ok: boolean; kind: string; features: Feature[]; ids: string[]; error: string | null; sql: string[]; notes: string[]; timings: Record<string, number> }
 
 class ExecError extends Error {}
 
 export class Executor {
   macrosReady = false;
-  constructor(public db: Db, public bundle: Bundle, public photon: Photon) {}
+  constructor(public db: Db, public bundle: Bundle, public photon: Photon, public opts: { countryCodes?: boolean } = {}) {}
 
   /** view: map view (xmin, ymin, xmax, ymax). Photon anchors use its center as a location bias. */
   async execute(dag: any, withGeometry = true, view: number[] | null = null): Promise<Result> {
@@ -135,8 +136,21 @@ class Run {
     const g = simp > 0 ? `ST_SimplifyPreserveTopology(geometry, ${simp})` : "geometry";
     const rows = await this.run(`SELECT id, name, subtype, source, ${withGeometry ? `ST_AsGeoJSON(${g})` : "NULL"} AS gj
       FROM ${rel} WHERE geometry IS NOT NULL AND NOT ST_IsEmpty(geometry) ORDER BY name`);
-    const features = rows.map((r) => ({ id: r.id, name: r.name, subtype: r.subtype, source: r.source,
+    const features: Feature[] = rows.map((r) => ({ id: r.id, name: r.name, subtype: r.subtype, source: r.source,
       geometry: typeof r.gj === "string" ? JSON.parse(r.gj) : r.gj ?? null }));
+    if (this.ex.opts.countryCodes) {
+      // The countries of the result geometry, not of the division: an operation can change the geometry ("northern
+      // Kenya"). A country counts if it has 5 % of the area (a common border does not count). A point outside the
+      // simplified shapes (on a coast) gets the country of its division.
+      await this.ex.db.store?.ensureCountryShapes();
+      const codes = new Map((await this.run(`SELECT r.id, coalesce(
+          (SELECT list(DISTINCT c.country ORDER BY c.country) FROM country_shapes c WHERE ST_Intersects(c.geometry, r.gs)
+            AND (ST_Dimension(r.gs) < 2 OR ST_Area(ST_Intersection(c.geometry, r.gs)) >= 0.05 * ST_Area(r.gs))),
+          (SELECT list(DISTINCT d.country ORDER BY d.country) FROM divisions d WHERE d.id = r.id
+            AND d.country IS NOT NULL AND d.country <> '${NATURAL_COUNTRY}')) AS countries
+        FROM ${rel} r WHERE r.geometry IS NOT NULL`)).map((r) => [r.id, Array.from(r.countries ?? []) as string[]]));
+      for (const f of features) f.countries = codes.get(f.id) ?? [];
+    }
     const ids = [...new Set(features.map((f) => f.id).filter(Boolean))].sort() as string[];
     return { ok: true, kind: "set", features, ids, error: null, sql: this.sql, notes: this.notes, timings: {} } as Result;
   }
